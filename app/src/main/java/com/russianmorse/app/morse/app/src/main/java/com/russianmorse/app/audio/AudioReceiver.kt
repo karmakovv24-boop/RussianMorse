@@ -5,13 +5,11 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import kotlin.concurrent.thread
-import kotlin.math.sqrt
 
 class AudioReceiver(
-    private val onLevelChanged: (Float) -> Unit,
+    private val onSamples: (ShortArray, Int, Int) -> Unit,
     private val onError: (String) -> Unit
 ) {
-
     private var recorder: AudioRecord? = null
     private var worker: Thread? = null
 
@@ -22,30 +20,32 @@ class AudioReceiver(
         if (running) return
 
         worker = thread(name = "MorseAudioReceiver") {
+            var audio: AudioRecord? = null
+
             try {
-                val sampleRate = 44100
+                val rate = 44100
+
                 val minBuffer = AudioRecord.getMinBufferSize(
-                    sampleRate,
+                    rate,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
 
                 if (minBuffer <= 0) {
-                    onError("Не удалось настроить микрофон")
+                    onError("Ошибка настройки микрофона")
                     return@thread
                 }
 
-                val audio = AudioRecord(
+                audio = AudioRecord(
                     MediaRecorder.AudioSource.MIC,
-                    sampleRate,
+                    rate,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
                     minBuffer * 2
                 )
 
                 if (audio.state != AudioRecord.STATE_INITIALIZED) {
-                    audio.release()
-                    onError("Микрофон не инициализирован")
+                    onError("Микрофон не готов")
                     return@thread
                 }
 
@@ -63,27 +63,34 @@ class AudioReceiver(
                     )
 
                     if (count > 0) {
-                        var sum = 0.0
-
-                        for (i in 0 until count) {
-                            val value = buffer[i] / 32768.0
-                            sum += value * value
-                        }
-
-                        val rms = sqrt(sum / count).toFloat()
-                        onLevelChanged(rms)
+                        onSamples(
+                            buffer.copyOf(count),
+                            count,
+                            rate
+                        )
+                    } else if (count < 0) {
+                        onError("Ошибка чтения аудио: $count")
+                        break
                     }
                 }
-
-                audio.stop()
-                audio.release()
 
             } catch (e: SecurityException) {
                 onError("Нет разрешения на микрофон")
             } catch (e: Exception) {
-                onError("Ошибка приёма: ${e.message}")
+                onError("Ошибка аудио: ${e.message}")
             } finally {
                 running = false
+
+                try {
+                    if (audio?.recordingState ==
+                        AudioRecord.RECORDSTATE_RECORDING
+                    ) {
+                        audio.stop()
+                    }
+                } catch (_: Exception) {
+                }
+
+                audio?.release()
                 recorder = null
             }
         }
@@ -91,13 +98,7 @@ class AudioReceiver(
 
     fun stop() {
         running = false
-        recorder?.let {
-            try {
-                it.stop()
-            } catch (_: Exception) {
-            }
-        }
     }
 
-    fun isRunning(): Boolean = running
+    fun isRunning() = running
 }
